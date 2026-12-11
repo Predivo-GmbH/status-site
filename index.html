@@ -115,6 +115,8 @@
   .inc { margin: 0 0 18px; }
   .inc-title { font-size: 16px; font-weight: 500; margin: 0 0 8px; color: var(--ink); text-decoration: none; display: inline-block; }
   .inc-title.minor { color: var(--minor-text); } .inc-title.major { color: var(--major-text); } .inc-title.critical { color: var(--critical-text); } .inc-title.maintenance { color: var(--maint-text); }
+  .inc-title.false-alarm { color: var(--muted); }
+  .fa-tag { display: inline-block; margin: 0 0 8px 8px; font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; vertical-align: 2px; }
   .upd { margin: 0 0 10px; }
   .upd p { margin: 0; color: var(--body); }
   .upd p b { color: var(--ink); }
@@ -202,7 +204,7 @@
       uptimeLabel: 'Verfügbarkeit der letzten 90 Tage.', history: 'Verlauf ansehen.', past: 'Frühere Vorfälle',
       daysAgo: 'vor 90 Tagen', today: 'Heute', uptime: '% Verfügbarkeit', noData: 'Keine Daten',
       noIncToday: 'Heute keine Vorfälle gemeldet.', noInc: 'Keine Vorfälle gemeldet.',
-      dayOk: 'Kein Ausfall erfasst', dayDown: m => `${m} Min. Ausfall`, dayNoData: 'Noch nicht überwacht',
+      falseAlarm: 'Fehlalarm – kein Ausfall', dayOk: 'Kein Ausfall erfasst', dayDown: m => `${m} Min. Ausfall`, dayNoData: 'Noch nicht überwacht',
       subscribe: 'Updates abonnieren', emailLabel: 'E-Mail-Benachrichtigungen', subscribeBtn: 'Abonnieren', sending: 'Wird gesendet …', atom: 'Atom-Feed', rss: 'RSS-Feed', subHint: 'Sie erhalten sofort eine Bestätigung. Abmelden geht jederzeit über den Link in jeder Nachricht. Die Adresse wird bei Atlassian Statuspage gespeichert.', subOk: e => `Angemeldet: ${e} erhält ab jetzt eine E-Mail bei Störungen und Wartungen. Eine Bestätigung mit Abmeldelink ist unterwegs.`, subAlready: 'Diese Adresse ist bereits angemeldet.', subInvalid: 'Bitte eine gültige E-Mail-Adresse eingeben.', subWait: 'Einen Moment, die Sicherheitsprüfung läuft noch.', subCaptcha: 'Die Sicherheitsprüfung ist abgelaufen. Bitte nochmals versuchen.', subFail: 'Das hat nicht geklappt. Bitte später nochmals versuchen.', historyAll: '← Vorfallsverlauf', powered: 'Daten: Atlassian Statuspage',
       updated: t => `Aktualisiert ${t}`, maint: 'Geplante Wartung', active: 'Aktuelle Störung',
       fallback: 'Statuspage ist gerade nicht erreichbar. Die Anzeige kommt direkt aus unserer eigenen Prüfung.',
@@ -218,7 +220,7 @@
       uptimeLabel: 'Uptime over the past 90 days.', history: 'View historical uptime.', past: 'Past Incidents',
       daysAgo: '90 days ago', today: 'Today', uptime: '% uptime', noData: 'No data',
       noIncToday: 'No incidents reported today.', noInc: 'No incidents reported.',
-      dayOk: 'No downtime recorded', dayDown: m => `${m} min of downtime`, dayNoData: 'Not monitored yet',
+      falseAlarm: 'False alarm – no outage', dayOk: 'No downtime recorded', dayDown: m => `${m} min of downtime`, dayNoData: 'Not monitored yet',
       subscribe: 'Subscribe to updates', emailLabel: 'Email notifications', subscribeBtn: 'Subscribe', sending: 'Sending …', atom: 'Atom feed', rss: 'RSS feed', subHint: 'You get a confirmation right away. Unsubscribe any time with the link in every message. The address is stored by Atlassian Statuspage.', subOk: e => `Subscribed: ${e} will get an email whenever there is an incident or maintenance. A confirmation with an unsubscribe link is on its way.`, subAlready: 'This address is already subscribed.', subInvalid: 'Please enter a valid email address.', subWait: 'One moment, the security check is still running.', subCaptcha: 'The security check expired. Please try again.', subFail: 'That did not work. Please try again later.', historyAll: '← Incident History', powered: 'Data: Atlassian Statuspage',
       updated: t => `Updated ${t}`, maint: 'Scheduled maintenance', active: 'Active incident',
       fallback: 'Statuspage is unreachable right now. This view comes straight from our own checks.',
@@ -261,6 +263,8 @@
       sp: summary.status === 'fulfilled' ? summary.value : null,
       incidents: incidents.status === 'fulfilled' ? incidents.value.incidents || [] : [],
       incidentsRead: incidents.status === 'fulfilled',
+      // incidents our own check raised although the service worked (status-predivo statuspage.json "false_alarms")
+      falseAlarms: new Set(Object.keys(mapping.status === 'fulfilled' ? mapping.value.false_alarms || {} : {})),
       up, slugById, starts, at: new Date(),
     };
   }
@@ -271,9 +275,12 @@
   // (2 failed checks in a row, Roger 2026-10-01). On 25 Oct 2026 one GitHub check run could not reach our
   // server while the office reached it in the same minute; the bar said "18 Min. Ausfall", the list "Heute
   // keine Vorfälle gemeldet".
-  function incidentMinutes(compId, incidents) {
+  // A false alarm (listed in status-predivo statuspage.json, shown with its label in the list) counts no
+  // minutes: on 11 Dec 2026 a page wording change made the check report a working portal down for 6.5 h.
+  function incidentMinutes(compId, incidents, falseAlarms = new Set()) {
     const out = {}, H = 3600000;
     for (const inc of incidents) {
+      if (falseAlarms.has(inc.id)) continue;
       if (!(inc.components || []).some(c => c.id === compId)) continue;
       const end = inc.resolved_at ? Date.parse(inc.resolved_at) : Date.now();
       // Zurich midnight is always a whole UTC hour, so a piece inside one UTC hour lies inside one day
@@ -289,7 +296,7 @@
     const site = d.up.find(s => s.slug === slug);
     const start = d.starts[slug];
     // incidents unreadable (Statuspage down): the Upptime minutes are the only record left
-    const down = d.incidentsRead ? incidentMinutes(compId, d.incidents) : (site && site.dailyMinutesDown) || {};
+    const down = d.incidentsRead ? incidentMinutes(compId, d.incidents, d.falseAlarms) : (site && site.dailyMinutesDown) || {};
     const out = []; let monitored = 0, minutes = 0;
     for (let i = DAYS - 1; i >= 0; i--) {
       const day = new Date(d.at.getTime() - i * 86400000);
@@ -372,7 +379,7 @@
     for (let i = 0; i < PAST_DAYS; i++) {
       const day = new Date(d.at.getTime() - i * 86400000), k = dayKey(day);
       const list = byDay[k] || [];
-      const body = list.length ? list.map(inc => `<div class="inc"><a class="inc-title ${esc(inc.impact)}" href="${esc(inc.shortlink)}" target="_blank" rel="noopener">${esc(inc.name)}</a>${(inc.incident_updates || []).map(u => `<div class="upd"><p><b>${esc(T[l].upd[u.status] || u.status)}</b> – ${linkify(u.body)}</p><small>${esc(fmtTime(new Date(u.display_at || u.created_at), l))}</small></div>`).join('')}</div>`).join('')
+      const body = list.length ? list.map(inc => { const fa = d.falseAlarms.has(inc.id); return `<div class="inc"><a class="inc-title ${fa ? 'false-alarm' : esc(inc.impact)}" href="${esc(inc.shortlink)}" target="_blank" rel="noopener">${esc(inc.name)}</a>${fa ? `<span class="fa-tag">${esc(T[l].falseAlarm)}</span>` : ''}${(inc.incident_updates || []).map(u => `<div class="upd"><p><b>${esc(T[l].upd[u.status] || u.status)}</b> – ${linkify(u.body)}</p><small>${esc(fmtTime(new Date(u.display_at || u.created_at), l))}</small></div>`).join('')}</div>`; }).join('')
         : `<p class="none">${i === 0 ? T[l].noIncToday : T[l].noInc}</p>`;
       past.push(`<section class="day"><h4>${esc(fmtDay(day, l))}</h4>${body}</section>`);
     }
